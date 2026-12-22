@@ -96,6 +96,60 @@ func TestBackgroundTaskEndToEnd(t *testing.T) {
 	}
 }
 
+// A host that runs tools elsewhere disables background tasks and reports their
+// completions itself; they are surfaced ahead of the next user message.
+func TestSessionInjectsHostTaskNotificationsWithBackgroundTasksDisabled(t *testing.T) {
+	turns := [][]llm.StreamEvent{
+		textTurn("first answer"),
+		textTurn("second answer"),
+	}
+	var n int
+	callModel := func(_ context.Context, _ llm.CompletionRequest) iter.Seq2[llm.StreamEvent, error] {
+		evs := turns[n]
+		n++
+		return func(yield func(llm.StreamEvent, error) bool) {
+			for _, e := range evs {
+				if !yield(e, nil) {
+					return
+				}
+			}
+		}
+	}
+
+	note := tool.Notification{TaskID: "remote-1", Kind: "bash", Status: tool.TaskCompleted, OutputPath: "/remote/out", Summary: "remote done"}
+	var pending []tool.Notification
+	sess := NewSession(Options{
+		SystemPrompt:           []string{"go"},
+		Tools:                  []tool.CoreTool{},
+		DisableBackgroundTasks: true,
+		TaskNotifications: func() []tool.Notification {
+			out := pending
+			pending = nil
+			return out
+		},
+		Deps: harness.QueryDeps{CallModel: callModel},
+	})
+	defer sess.Close()
+
+	for range mustEvents(t, sess, "first prompt") {
+	}
+	pending = []tool.Notification{note}
+	for range mustEvents(t, sess, "second prompt") {
+	}
+
+	// user, assistant, notification, user, assistant
+	msgs := sess.Messages()
+	if len(msgs) != 5 {
+		t.Fatalf("messages=%d", len(msgs))
+	}
+	if got := msgs[2].Text(); got != note.String() {
+		t.Fatalf("message 2=%q, want the notification", got)
+	}
+	if got := msgs[3].Text(); got != "second prompt" {
+		t.Fatalf("message 3=%q, want the new user message", got)
+	}
+}
+
 func mustEvents(t *testing.T, s *Session, input string) iter.Seq[harness.Event] {
 	t.Helper()
 	return func(yield func(harness.Event) bool) {
