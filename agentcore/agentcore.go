@@ -14,6 +14,7 @@ import (
 
 	"github.com/Autumn-27/norma/compaction"
 	"github.com/Autumn-27/norma/harness"
+	"github.com/Autumn-27/norma/internal/tasknotify"
 	"github.com/Autumn-27/norma/llm"
 	"github.com/Autumn-27/norma/memory"
 	"github.com/Autumn-27/norma/permission"
@@ -207,6 +208,13 @@ type Options struct {
 	// explicitly provided in Options.Tools. The global AGENT_CORE_DISABLE_BACKGROUND_TASKS
 	// env var disables them for every session; this field is the per-session equivalent.
 	DisableBackgroundTasks bool
+
+	// TaskNotifications, when non-nil, is a second source of background-task
+	// completion notifications, drained at the same points as the session's own
+	// background tasks. It lets a host that runs tools elsewhere report their
+	// completions, and works with DisableBackgroundTasks set. Each call must return
+	// the notifications that arrived since the previous call and then forget them.
+	TaskNotifications func() []tool.Notification
 
 	// NonStreaming runs every model call as a single non-streaming request
 	// (Provider.Complete) instead of a token stream. The host still receives the
@@ -474,20 +482,18 @@ func (s *Session) Prompt(ctx context.Context, input string) iter.Seq2[harness.Ev
 	}
 	// Surface any background-task completions that landed since the previous turn
 	// returned, before the new user message.
-	if s.tasks != nil {
-		if notes := s.tasks.DrainNotifications(); len(notes) > 0 {
-			var b strings.Builder
-			for i, n := range notes {
-				if i > 0 {
-					b.WriteString("\n")
-				}
-				b.WriteString(n.String())
+	if notes := tasknotify.Drain(s.tasks, s.opts.TaskNotifications); len(notes) > 0 {
+		var b strings.Builder
+		for i, n := range notes {
+			if i > 0 {
+				b.WriteString("\n")
 			}
-			nm := llm.UserText(b.String())
-			s.messages = append(s.messages, nm)
-			if s.writer != nil {
-				s.writer.RecordMessage(nm, llm.Usage{})
-			}
+			b.WriteString(n.String())
+		}
+		nm := llm.UserText(b.String())
+		s.messages = append(s.messages, nm)
+		if s.writer != nil {
+			s.writer.RecordMessage(nm, llm.Usage{})
 		}
 	}
 	userMsg := llm.UserText(input)
@@ -519,6 +525,7 @@ func (s *Session) Prompt(ctx context.Context, input string) iter.Seq2[harness.Ev
 		ToolOutputDir:      s.opts.ToolOutputDir,
 		MaxToolOutputChars: s.opts.MaxToolOutputChars,
 		Tasks:              s.tasks,
+		TaskNotifications:  s.opts.TaskNotifications,
 		BashEnv:            s.opts.BashEnv,
 		PermissionMode:     s.opts.PermissionMode,
 		Allowed:            s.opts.AllowedTools,

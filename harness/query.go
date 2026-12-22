@@ -9,6 +9,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/Autumn-27/norma/internal/tasknotify"
 	"github.com/Autumn-27/norma/llm"
 	"github.com/Autumn-27/norma/permission"
 	"github.com/Autumn-27/norma/tool"
@@ -55,6 +56,12 @@ type QueryInput struct {
 	// The loop drains its completion notifications into the conversation between
 	// tool turns so the model learns when background work finishes.
 	Tasks *tool.Manager
+
+	// TaskNotifications, when non-nil, is a second source of background-task
+	// completion notifications, drained at the same points as Tasks. It lets a host
+	// that runs tools elsewhere report their completions. Each call must return the
+	// notifications that arrived since the previous call and then forget them.
+	TaskNotifications func() []tool.Notification
 
 	// Todos, when non-nil, enables todo system-reminders: when the model hasn't
 	// used TodoWrite for TodoReminderTurnsSinceWrite turns (and it's been at least
@@ -275,13 +282,11 @@ func (l *loop) record(m llm.Message, u llm.Usage) {
 }
 
 // injectTaskNotifications drains completion notifications from the background-task
-// manager and appends them to the conversation as a user message, so the model is
-// told when background work finishes. Returns true if any were injected.
+// manager and the host's TaskNotifications function and appends them to the
+// conversation as a user message, so the model is told when background work
+// finishes. Returns true if any were injected.
 func (l *loop) injectTaskNotifications() bool {
-	if l.in.Tasks == nil {
-		return false
-	}
-	notes := l.in.Tasks.DrainNotifications()
+	notes := tasknotify.Drain(l.in.Tasks, l.in.TaskNotifications)
 	if len(notes) == 0 {
 		return false
 	}
