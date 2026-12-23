@@ -260,3 +260,27 @@ func TestPauseAtTheLimitIsAllOrNothing(t *testing.T) {
 	}
 	wg.Wait()
 }
+
+// slowRecorder makes the time run out between a turn's tools and the budget check.
+type slowRecorder struct{ d time.Duration }
+
+func (s slowRecorder) RecordMessage(m llm.Message, _ llm.Usage) {
+	if len(m.Content) > 0 && m.Content[0].Type == llm.BlockToolResult {
+		time.Sleep(s.d)
+	}
+}
+func (slowRecorder) RecordBoundary(llm.BoundaryMeta) {}
+
+// The wrap-up's tools run also when the budget is found to be used up at the turn
+// boundary and not while a tool was running.
+func TestWrapUpToolsRunAfterTheTurnBoundary(t *testing.T) {
+	var calls atomic.Int32
+	in, m := clockRun(&calls, 0, 100*time.Millisecond, func(context.Context) bool { return false },
+		toolTurn("a", "work", `{}`), toolTurn("b", "work", `{}`), textTurn("wrapped up"))
+	in.Settlement = &Settlement{Prompt: "WRAP UP", MaxTurns: 5}
+	in.Recorder = slowRecorder{150 * time.Millisecond}
+	term := drain(t, in, QueryDeps{CallModel: m.call})
+	if term.Reason != ReasonTimeout || term.Text != "wrapped up" || calls.Load() != 2 {
+		t.Fatalf("reason=%v text=%q calls=%d", term.Reason, term.Text, calls.Load())
+	}
+}
