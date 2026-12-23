@@ -35,8 +35,17 @@ type QueryInput struct {
 	// MaxTurns bounds tool-turns (0 = off). MaxDuration bounds wall-clock time,
 	// checked at the turn boundary so a turn is never aborted mid-stream — unlike
 	// cancelling ctx, which cuts an in-flight stream/tool (0 = off).
-	MaxTurns       int
-	MaxDuration    time.Duration
+	MaxTurns    int
+	MaxDuration time.Duration
+	// PausableClock lets a pre-tool hook stop the MaxDuration clock while it waits
+	// for something that is not the run's doing, such as a person's answer; see
+	// PauseClock. The context a hook gets then also ends when the run gives up on the
+	// call (its budget ran out), and a call that was given up on never starts. False =
+	// time spent in hooks counts, and hooks are not told that the budget ran out.
+	PausableClock bool
+	// Deadline, used only with PausableClock, is when the run's time is up whatever
+	// is left of MaxDuration and even while the clock is paused. Zero = none.
+	Deadline       time.Time
 	MaxConcurrency int
 	// NonStreaming makes each model call a single non-streaming request (via
 	// QueryDeps.CallModelSync / Provider.Complete) instead of a token stream. The
@@ -235,6 +244,7 @@ type loop struct {
 	// cancellation (pause/kill/shutdown) still cancels it. Swapped to ctx once the
 	// wrap-up phase begins, so settlement tools run live, bounded only by settleMaxTurns.
 	toolCtx context.Context
+	clock   *runClock // counts the run's time instead of startTime; nil without PausableClock
 	in      QueryInput
 	deps    QueryDeps
 	yield   func(Event, error) bool
@@ -388,7 +398,10 @@ func (l *loop) run() {
 	// turn boundary, which a hung tool never reaches). On interrupt the loop enters the
 	// wrap-up phase on the live parent ctx instead of aborting — see the tools branch.
 	l.toolCtx = l.ctx
-	if l.in.MaxDuration > 0 {
+	if l.in.PausableClock {
+		l.toolCtx, l.clock = newRunClock(l.ctx, l.in.MaxDuration, l.in.Deadline)
+		defer l.clock.close()
+	} else if l.in.MaxDuration > 0 {
 		var stopTool context.CancelFunc
 		l.toolCtx, stopTool = context.WithDeadline(l.ctx, l.startTime.Add(l.in.MaxDuration))
 		defer stopTool()
@@ -569,6 +582,9 @@ func (l *loop) run() {
 		nextTurn := l.turnCount + 1
 		hitTurns := l.in.MaxTurns > 0 && nextTurn > l.in.MaxTurns
 		hitTime := l.in.MaxDuration > 0 && time.Since(l.startTime) >= l.in.MaxDuration
+		if l.clock != nil {
+			hitTime = l.clock.up()
+		}
 		if hitTurns || hitTime {
 			reason := ReasonMaxTurns
 			if hitTime && !hitTurns {

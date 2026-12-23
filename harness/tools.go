@@ -1,6 +1,7 @@
 package harness
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 
@@ -25,7 +26,10 @@ func acceptsRawInput(t tool.CoreTool) bool {
 // failures become error results. It is safe to call from the streaming
 // executor's goroutines (read-only access to loop config; permission/hook
 // callbacks are the host's responsibility to make safe).
-func (l *loop) execOne(use llm.ContentBlock, emitProgress func(tool.ProgressInfo)) (llm.ContentBlock, []llm.Message) {
+//
+// ctx is the toolCtx of the turn that made the call. It is used only with a pausable
+// clock, where it is what tells the call that the run has given up on it.
+func (l *loop) execOne(ctx context.Context, use llm.ContentBlock, emitProgress func(tool.ProgressInfo)) (llm.ContentBlock, []llm.Message) {
 	t, ok := l.in.Tools.Get(use.Name)
 	if !ok {
 		return llm.ToolResultText(use.ID, fmt.Sprintf("Error: unknown tool %q", use.Name), true), nil
@@ -74,8 +78,12 @@ func (l *loop) execOne(use llm.ContentBlock, emitProgress func(tool.ProgressInfo
 	}
 
 	// Pre-tool hook.
+	hookCtx := l.ctx
+	if l.clock != nil {
+		hookCtx = ctx
+	}
 	if l.in.Hooks != nil {
-		if block, msg, updated := l.in.Hooks.PreToolUse(l.ctx, use.Name, input); block {
+		if block, msg, updated := l.in.Hooks.PreToolUse(hookCtx, use.Name, input); block {
 			return llm.ToolResultText(use.ID, "Blocked by hook: "+msg, true), nil
 		} else if len(updated) > 0 {
 			input = updated
@@ -95,7 +103,14 @@ func (l *loop) execOne(use llm.ContentBlock, emitProgress func(tool.ProgressInfo
 	// toolCtx carries the run's MaxDuration deadline, so a tool that overruns the
 	// wall-clock budget is interrupted here (the turn loop then enters wrap-up). During
 	// the wrap-up phase toolCtx is the live parent ctx, so settlement tools run freely.
-	res, err := t.Call(l.toolCtx, input, tc)
+	callCtx := ctx
+	if l.clock == nil {
+		callCtx = l.toolCtx
+	} else if ctx.Err() != nil {
+		// The model is told that this call was interrupted, so it must not start.
+		return llm.ToolResultText(use.ID, "tool execution interrupted", true), nil
+	}
+	res, err := t.Call(callCtx, input, tc)
 	if err != nil {
 		res = tool.Errorf("Error: " + err.Error())
 	}

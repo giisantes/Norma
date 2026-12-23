@@ -158,6 +158,11 @@ type Options struct {
 	// MaxDuration bounds wall-clock run time, checked at the turn boundary (never
 	// mid-stream), so a run ends cleanly rather than being aborted in flight (0 = off).
 	MaxDuration time.Duration
+	// PausableClock lets a pre-tool hook stop the MaxDuration clock while it waits,
+	// with harness.PauseClock. Deadline then bounds the run even while the clock is
+	// paused (zero = none). See harness.QueryInput. Off by default.
+	PausableClock bool
+	Deadline      time.Time
 	// Settlement, when set with a Prompt, runs a bounded wrap-up phase when a budget
 	// (MaxTurns/MaxDuration) is hit — injecting the prompt and hiding DisabledTools —
 	// so a budget-terminated run checkpoints its findings. See harness.Settlement.
@@ -518,6 +523,8 @@ func (s *Session) Prompt(ctx context.Context, input string) iter.Seq2[harness.Ev
 		Temperature:        s.opts.Temperature,
 		MaxTurns:           s.opts.MaxTurns,
 		MaxDuration:        s.opts.MaxDuration,
+		PausableClock:      s.opts.PausableClock,
+		Deadline:           s.opts.Deadline,
 		Settlement:         s.opts.Settlement,
 		MaxConcurrency:     s.opts.MaxConcurrency,
 		WorkingDir:         s.opts.WorkingDir,
