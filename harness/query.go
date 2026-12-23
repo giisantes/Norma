@@ -589,6 +589,9 @@ func (l *loop) run() {
 				reason = ReasonTimeout
 			}
 			if l.beginSettlement(reason, &schemas) {
+				if hitTime && l.clock != nil {
+					l.toolCtx = l.ctx // the clock has ended toolCtx; the wrap-up's tools must run
+				}
 				l.lastContinue = ContinueNextTurn
 				continue
 			}
