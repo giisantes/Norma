@@ -43,15 +43,21 @@ func newRunClock(ctx context.Context, budget time.Duration, deadline time.Time) 
 }
 
 // PauseClock stops the clock of the run that the pre-tool hook with this context was
-// called for, until resume is called. The clock stands still while any call holds it.
-// Resume must be called before the hook returns; calling it again does nothing.
+// called for, until resume is called. The clock stands still while any call holds it, so
+// the other calls of the turn are not timed either. Resume must be called before the hook
+// returns, or the run's MaxDuration never ends it; calling it again does nothing.
+//
+// It is meant for hooks, but the clock is in the context of the tool calls as well. A tool
+// can therefore pause it too, and so can the hooks and tools of a run nested in a tool
+// call, unless that run has a clock of its own.
 //
 // ok is false if the run has already given up on the call. The model is then told that
 // the call was interrupted, so the hook should not wait. If the run gives up during the
 // pause (it was cancelled, or its Deadline came), ctx ends.
 //
-// Without QueryInput.PausableClock, and in the wrap-up phase, no clock limits the hook
-// and pausing has no effect.
+// Where the context has no clock, pausing has no effect and ok is true: in a run without
+// QueryInput.PausableClock that is not nested in one with it, and in the wrap-up phase
+// after the time ran out.
 func PauseClock(ctx context.Context) (resume func(), ok bool) {
 	if ctx.Err() != nil {
 		return func() {}, false
@@ -88,8 +94,15 @@ func (c *runClock) resume() {
 }
 
 // check is what the timers call. A timer that fired just before a pause may call it
-// late, so it looks at the time again.
-func (c *runClock) check() { c.up() }
+// late, so it looks at the time again. The deadline's timer can also fire early, when the
+// system time was set back in the meantime; it is then set again.
+func (c *runClock) check() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if !c.upLocked() && c.limit != nil {
+		c.limit.Reset(time.Until(c.deadline))
+	}
+}
 
 // up reports whether the run's time is up.
 func (c *runClock) up() bool {

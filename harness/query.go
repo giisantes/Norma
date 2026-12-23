@@ -42,6 +42,10 @@ type QueryInput struct {
 	// PauseClock. The context a hook gets then also ends when the run gives up on the
 	// call (its budget ran out), and a call that was given up on never starts. False =
 	// time spent in hooks counts, and hooks are not told that the budget ran out.
+	//
+	// With the option on, the context of a hook or tool call reports no deadline, since a
+	// pause would move it. When the time runs out its error is context.Canceled, and
+	// context.Cause gives context.DeadlineExceeded.
 	PausableClock bool
 	// Deadline, used only with PausableClock, is when the run's time is up whatever
 	// is left of MaxDuration and even while the clock is paused. Zero = none.

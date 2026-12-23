@@ -284,3 +284,26 @@ func TestWrapUpToolsRunAfterTheTurnBoundary(t *testing.T) {
 		t.Fatalf("reason=%v text=%q calls=%d", term.Reason, term.Text, calls.Load())
 	}
 }
+
+// If the system time was set back, the deadline's timer fires before the deadline. It
+// must be set again, or nothing ends a paused run.
+func TestDeadlineTimerIsSetAgain(t *testing.T) {
+	at := time.Unix(0, time.Now().Add(150*time.Millisecond).UnixNano()) // no monotonic reading, as from a Unix time
+	ctx, c := newRunClock(context.Background(), time.Hour, at)
+	defer c.close()
+	resume, ok := PauseClock(ctx)
+	if !ok {
+		t.Fatal("not paused")
+	}
+	defer resume()
+	c.limit.Stop()
+	c.check() // what the timer does when it fires
+	select {
+	case <-ctx.Done():
+		if time.Now().Before(at) {
+			t.Error("ended before the deadline")
+		}
+	case <-time.After(2 * time.Second):
+		t.Error("nothing ended the paused run at its deadline")
+	}
+}
